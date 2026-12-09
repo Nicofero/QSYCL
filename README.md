@@ -61,6 +61,22 @@ auto counts = runtime.sample_counts(bell, 1000);  // simulated measurement shots
 
 Chainable gate calls: `h`, `x`, `y`, `z`, `s`, `t`, `rx`, `ry`, `rz`, `cnot`, `cz`, `crx`, `cry`, `crz`, `swap`, `measure`.
 
+Multi-controlled X: `ccx(a, b, target)` (Toffoli) and `mcx({c0, c1, ...}, target)` for any number of controls. They are recorded as one `GateType::MCX` op (`qubits = {controls..., target}`). The CPU and GPU backends apply it natively in a single kernel. CUNQA and the QPU backends decompose it into `h`/`cx`/`rz`/`t`/`tdg`: 6 CNOTs for a Toffoli, and 2^(k+1)-2 CNOTs for k ≥ 3 controls, so keep k small on those backends.
+
+### Importing OpenQASM
+
+Existing OpenQASM 2.0 programs (and the matching OpenQASM 3 subset) can be imported as a `Circuit` and run on any backend:
+
+```cpp
+#include "quantum/qasm.hpp"
+
+Circuit c = from_qasm_file("ghz.qasm");          // or from_qasm(qasm_text)
+QuantumRuntime runtime(DeviceType::CUNQA);        // any backend
+auto counts = runtime.sample_counts(c, 1000);
+```
+
+Every qelib1/stdgates gate (`u1/u2/u3`, `p`, `sx`, `cy`, `ch`, `cp`, `cu3`, `rxx/ryy/rzz`, `cswap`, ...) and every user `gate` definition is lowered to the gate set all backends translate (`h x y z s sdg t tdg rx ry rz cx cz swap crx cry crz mcx`). `ccx`, `c3x`, `c4x` and `mcx` become a single `Circuit::mcx` op. The lowering is exact up to a global phase, which measurements cannot see. Measurements are kept in classical-bit order. `reset`, classical `if`, `opaque` gates and gates after a measurement on the same qubit are rejected with a `QasmError` that gives the line number. See [include/quantum/qasm.hpp](include/quantum/qasm.hpp) for the full list.
+
 ## Backends
 
 | Backend | Device type | What it does | Details |

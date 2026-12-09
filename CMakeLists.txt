@@ -45,6 +45,7 @@ add_library(quantum_core
     src/gradient_utils.cpp
     src/native_vqa.cpp
     src/shot_expectation.cpp
+    src/qasm_import.cpp
 )
 target_include_directories(quantum_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -271,6 +272,10 @@ target_link_libraries(bell_state PRIVATE quantum_core)
 add_executable(vqe examples/vqe.cpp)
 target_link_libraries(vqe PRIVATE quantum_core)
 
+# --- Run an OpenQASM file on any backend: ./run_qasm <file.qasm> [cpu|gpu|cunqa|qmio] [shots] ---
+add_executable(run_qasm examples/run_qasm.cpp)
+target_link_libraries(run_qasm PRIVATE quantum_core)
+
 # --- Examples using the ansatz library and the vqe()/qaoa() drivers ---
 add_executable(vqe_ising examples/vqe_ising.cpp)
 target_link_libraries(vqe_ising PRIVATE quantum_algorithms)
@@ -314,6 +319,10 @@ if(BUILD_TESTS)
     add_executable(test_algorithms tests/test_algorithms.cpp)
     target_include_directories(test_algorithms PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_link_libraries(test_algorithms PRIVATE quantum_algorithms)
+
+    # OpenQASM importer: every gate lowering vs its exact unitary. Host-only.
+    add_executable(test_qasm tests/test_qasm.cpp)
+    target_link_libraries(test_qasm PRIVATE quantum_core)
 endif()
 
 # --- Example CUNQA ---

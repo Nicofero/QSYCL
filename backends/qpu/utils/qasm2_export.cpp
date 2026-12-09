@@ -1,6 +1,10 @@
 #include "qasm2_export.hpp"
 
 #include <algorithm>
+#include <iomanip>
+#include <limits>
+#include <ostream>
+#include <string>
 #include <sstream>
 #include <stdexcept>
 
@@ -22,12 +26,64 @@ bool one_of(const std::string& s, std::initializer_list<const char*> options) {
     return false;
 }
 
+// Multi-controlled X, qubits = {controls..., target}, written with
+// qelib1.inc gates only: 1 control -> cx, 2 -> the 6-CNOT Toffoli,
+// k >= 3 -> h * C^kZ * h with C^kZ from cx + rz in Gray-code order
+// (phase pi*x_1...x_m = sum over non-empty subsets S of
+// (-1)^(|S|-1) * pi/2^(m-1) * XOR(S)). Exact up to a global phase;
+// 2^(k+1)-1 rz and 2^(k+1)-2 cx for k controls.
+void write_mcx(std::ostream& out, const std::vector<std::size_t>& qs) {
+    auto q = [](std::size_t i) { return "q[" + std::to_string(i) + "]"; };
+    auto cx = [&](std::size_t c, std::size_t t) { out << "cx " << q(c) << "," << q(t) << ";\n"; };
+    auto one = [&](const char* g, std::size_t t) { out << g << " " << q(t) << ";\n"; };
+    const std::size_t target = qs.back();
+
+    if (qs.size() == 2) {
+        cx(qs[0], target);
+        return;
+    }
+    if (qs.size() == 3) {
+        const std::size_t a = qs[0], b = qs[1];
+        one("h", target);
+        cx(b, target); one("tdg", target);
+        cx(a, target); one("t", target);
+        cx(b, target); one("tdg", target);
+        cx(a, target); one("t", b); one("t", target);
+        one("h", target);
+        cx(a, b); one("t", a); one("tdg", b);
+        cx(a, b);
+        return;
+    }
+
+    constexpr double kPi = 3.14159265358979323846;
+    const std::size_t m = qs.size();
+    const double base = kPi / static_cast<double>(std::size_t{1} << (m - 1));
+    one("h", target);
+    for (std::size_t h = 0; h < m; ++h) {             // parities whose highest qubit is h
+        const std::size_t count = std::size_t{1} << h;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (i > 0) {
+                std::size_t flipped = 0;               // Gray code i-1 -> i toggles bit ctz(i)
+                while (!((i >> flipped) & 1)) ++flipped;
+                cx(qs[flipped], qs[h]);
+            }
+            std::size_t subset_size = 1;
+            for (std::size_t g = i ^ (i >> 1); g; g >>= 1) subset_size += g & 1;
+            out << "rz(" << (subset_size % 2 ? base : -base) << ") " << q(qs[h]) << ";\n";
+        }
+        if (h > 0) cx(qs[h - 1], qs[h]);               // last Gray code is 100..0: restore qs[h]
+    }
+    one("h", target);
+}
+
 } // namespace
 
 std::string to_qasm2(std::size_t num_qubits,
                       const std::vector<GateOp>& gates,
                       const std::vector<std::size_t>& measured_qubits) {
     std::ostringstream out;
+    // Full double precision: the default 6 digits would distort angles.
+    out << std::setprecision(std::numeric_limits<double>::max_digits10);
     out << "OPENQASM 3.0;\n";
     out << "include \"qelib1.inc\";\n";
     out << "qreg q[" << num_qubits << "];\n";
@@ -91,6 +147,13 @@ std::string to_qasm2(std::size_t num_qubits,
                 out << "cx q[" << control << "],q[" << target << "];\n";
                 out << "h q[" << target << "];\n";
             }
+        }
+        else if (label == "mcx") {
+            if (op.qubits.size() < 2) {
+                throw std::runtime_error(
+                    "to_qasm2: gate 'mcx' needs at least one control and a target");
+            }
+            write_mcx(out, op.qubits);
         }
         else {
             throw std::runtime_error(

@@ -41,6 +41,9 @@ public:
 private:
     void apply_single_qubit_matrix(std::size_t qubit, const Matrix2x2& m);
     void apply_controlled_matrix(std::size_t control, std::size_t target, const Matrix2x2& m);
+    // `m` on `target` where EVERY qubit in `controls` is |1> (MCX = X here).
+    void apply_multi_controlled_matrix(const std::vector<std::size_t>& controls,
+                                       std::size_t target, const Matrix2x2& m);
     void apply_swap_gate(std::size_t qubit_a, std::size_t qubit_b);
     void free_state();
 

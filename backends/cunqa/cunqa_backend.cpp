@@ -136,6 +136,62 @@ json gate_to_instruction(const GateOp& op) {
     return instr;
 }
 
+// MCX (qubits = {controls..., target}) in gates gate_to_instruction()
+// knows: 1 control -> cx, 2 -> the 6-CNOT Toffoli, k >= 3 -> H * C^kZ * H
+// with C^kZ built from cx + rz by the Gray-code parity construction:
+//   x_1...x_m = 2^(1-m) * sum_{S != {}} (-1)^(|S|-1) XOR_{i in S} x_i
+// so the phase pi*x_1...x_m is a product of rz(+-pi/2^(m-1)) on parities,
+// visited in Gray-code order so each step costs one cx. Exact up to a
+// global phase. Cost: 2^(k+1)-1 rz and 2^(k+1)-2 cx for k controls.
+std::vector<GateOp> deconstruct_mcx(const GateOp& op) {
+    if (op.qubits.size() < 2) throw std::runtime_error("Malformed mcx: expected controls and a target");
+    const std::vector<std::size_t>& qs = op.qubits;
+    const std::size_t target = qs.back();
+    std::vector<GateOp> out;
+    auto h  = [&](std::size_t q) { out.push_back(GateOp{GateType::H, {q}, {}, "h", false}); };
+    auto t  = [&](std::size_t q, bool dg) { out.push_back(GateOp{GateType::T, {q}, {}, dg ? "tdg" : "t", dg}); };
+    auto cx = [&](std::size_t c, std::size_t q) { out.push_back(GateOp{GateType::CNOT, {c, q}, {}, "cx", false}); };
+    auto rz = [&](std::size_t q, double a) { out.push_back(GateOp{GateType::RZ, {q}, {a}, "rz", false}); };
+
+    if (qs.size() == 2) {
+        cx(qs[0], target);
+        return out;
+    }
+    if (qs.size() == 3) {
+        const std::size_t a = qs[0], b = qs[1];
+        h(target);
+        cx(b, target); t(target, true);
+        cx(a, target); t(target, false);
+        cx(b, target); t(target, true);
+        cx(a, target); t(b, false); t(target, false);
+        h(target);
+        cx(a, b); t(a, false); t(b, true);
+        cx(a, b);
+        return out;
+    }
+
+    constexpr double kPi = 3.14159265358979323846;
+    const std::size_t m = qs.size();
+    const double base = kPi / static_cast<double>(std::size_t{1} << (m - 1));
+    h(target);
+    for (std::size_t hq = 0; hq < m; ++hq) {           // parities whose highest qubit is hq
+        const std::size_t count = std::size_t{1} << hq;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (i > 0) {
+                std::size_t flipped = 0;                 // Gray code i-1 -> i toggles bit ctz(i)
+                while (!((i >> flipped) & 1)) ++flipped;
+                cx(qs[flipped], qs[hq]);
+            }
+            std::size_t subset_size = 1;
+            for (std::size_t g = i ^ (i >> 1); g; g >>= 1) subset_size += g & 1;
+            rz(qs[hq], subset_size % 2 ? base : -base);
+        }
+        if (hq > 0) cx(qs[hq - 1], qs[hq]);              // last Gray code is 100..0: restore qs[hq]
+    }
+    h(target);
+    return out;
+}
+
 std::vector<GateOp> deconstruct_gate(const GateOp& op) {
     std::string label = op.label;
 
@@ -143,6 +199,10 @@ std::vector<GateOp> deconstruct_gate(const GateOp& op) {
         label.begin(), label.end(), label.begin(),
         [](unsigned char c) { return std::tolower(c); }
     );
+
+    if (op.type == GateType::MCX) {
+        return deconstruct_mcx(op);
+    }
 
     if (label != "crx" && label != "cry" && label != "crz") {
         return {op};

@@ -1,5 +1,7 @@
 #include "quantum/circuit.hpp"
 #include <stdexcept>
+#include <utility>
+#include <vector>
 #include <string>
 
 namespace quantum {
@@ -131,6 +133,22 @@ Circuit& Circuit::cry(std::size_t control, std::size_t target, Param theta) {
 Circuit& Circuit::crz(std::size_t control, std::size_t target, Param theta) {
     if (control == target) throw std::invalid_argument("CRZ control and target must differ");
     return add_gate(GateType::CRZ, {control, target}, {theta}, "CRZ");
+}
+
+Circuit& Circuit::mcx(const std::vector<std::size_t>& controls, std::size_t target) {
+    if (controls.empty()) throw std::invalid_argument("MCX needs at least one control");
+    std::vector<std::size_t> qubits = controls;
+    qubits.push_back(target);
+    for (std::size_t i = 0; i < qubits.size(); ++i) {
+        for (std::size_t j = i + 1; j < qubits.size(); ++j) {
+            if (qubits[i] == qubits[j]) throw std::invalid_argument("MCX controls and target must all differ");
+        }
+    }
+    return add_gate(GateType::MCX, std::move(qubits), {}, "MCX");
+}
+
+Circuit& Circuit::ccx(std::size_t control_a, std::size_t control_b, std::size_t target) {
+    return mcx({control_a, control_b}, target);
 }
 
 // TODO: implement control for arbitrary gates

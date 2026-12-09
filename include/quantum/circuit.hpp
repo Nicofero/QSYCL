@@ -40,6 +40,14 @@ public:
     Circuit& cry(std::size_t control, std::size_t target, Param theta);
     Circuit& crz(std::size_t control, std::size_t target, Param theta);
 
+    // --- Multi-controlled X (Toffoli and its generalisation) ---
+    // Flips `target` when every qubit in `controls` is |1>. Recorded as ONE
+    // GateType::MCX op with qubits = {controls..., target}; each backend
+    // decides how to apply it (simulators natively, CUNQA/QPU decompose).
+    // ccx(a, b, t) is mcx({a, b}, t). At least one control is required.
+    Circuit& mcx(const std::vector<std::size_t>& controls, std::size_t target);
+    Circuit& ccx(std::size_t control_a, std::size_t control_b, std::size_t target);
+
     // -- Universal controlled gate (control qubit, target qubit, 2x2 unitary) ---
     // Circuit& controlled(std::size_t control, std::size_t target, std::string label);
 

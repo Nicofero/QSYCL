@@ -3,6 +3,7 @@
 #include "quantum/device_selector.hpp"
 #include "quantum/gates.hpp"
 #include <cmath>
+#include <cstdint>
 #include <functional>
 #include <random>
 #include <stdexcept>
@@ -12,8 +13,8 @@ namespace quantum::native {
 namespace {
 
 // --- Compiled, device-friendly gate program -----------------------------
-// One op covers every 1- or 2-qubit gate except SWAP: a (possibly
-// controlled) 2x2 matrix applied to `target`. For FIXED gates (H, X, Y, Z,
+// One op covers every gate except SWAP: a 2x2 matrix applied to `target`,
+// optionally controlled by any number of qubits (CNOT/CZ/CRx: one; MCX: k). For FIXED gates (H, X, Y, Z,
 // S, Sdg, T, Tdg, CNOT, CZ) the matrix is baked in on the host, once, since
 // it does not depend on theta. For ROTATING gates (RX, RY, RZ, U, CRX, CRY,
 // CRZ) the matrix is rebuilt per batch row from up to 3 angle descriptors,
@@ -31,7 +32,7 @@ struct AngleRef {
 struct DevOp {
     bool is_swap = false;
     int target = -1;      // matrix ops
-    int control = -1;      // -1 = uncontrolled
+    std::uint64_t control_mask = 0;  // 0 = uncontrolled; else ALL these qubits must be |1>
     int qa = -1, qb = -1;  // swap qubits
     Shape shape = Shape::Fixed;
     Complex m0, m1, m2, m3;  // used when shape == Fixed
@@ -49,9 +50,10 @@ std::vector<DevOp> compile(const Circuit& ansatz) {
 
     for (const auto& op : ansatz.operations()) {
         DevOp d;
-        auto fixed = [&](const Matrix2x2& m, int ctrl = -1) {
+        auto bit = [](std::size_t q) { return std::uint64_t(1) << q; };
+        auto fixed = [&](const Matrix2x2& m, std::uint64_t ctrl_mask = 0) {
             d.shape = Shape::Fixed; d.m0 = m[0]; d.m1 = m[1]; d.m2 = m[2]; d.m3 = m[3];
-            d.control = ctrl;
+            d.control_mask = ctrl_mask;
         };
         switch (op.type) {
             case GateType::H:  d.target = op.qubits[0]; fixed(H()); break;
@@ -60,8 +62,15 @@ std::vector<DevOp> compile(const Circuit& ansatz) {
             case GateType::Z:  d.target = op.qubits[0]; fixed(Z()); break;
             case GateType::S:  d.target = op.qubits[0]; fixed(op.dagger ? Sdg() : S()); break;
             case GateType::T:  d.target = op.qubits[0]; fixed(op.dagger ? Tdg() : T()); break;
-            case GateType::CNOT: d.target = op.qubits[1]; fixed(X(), static_cast<int>(op.qubits[0])); break;
-            case GateType::CZ:   d.target = op.qubits[1]; fixed(Z(), static_cast<int>(op.qubits[0])); break;
+            case GateType::CNOT: d.target = op.qubits[1]; fixed(X(), bit(op.qubits[0])); break;
+            case GateType::CZ:   d.target = op.qubits[1]; fixed(Z(), bit(op.qubits[0])); break;
+            case GateType::MCX: {
+                d.target = static_cast<int>(op.qubits.back());
+                std::uint64_t mask = 0;
+                for (std::size_t i = 0; i + 1 < op.qubits.size(); ++i) mask |= bit(op.qubits[i]);
+                fixed(X(), mask);
+                break;
+            }
 
             case GateType::RX: d.target = op.qubits[0]; d.shape = Shape::RX;
                                 d.a0 = op.is_parametric() ? to_angle_ref(op.symbolic[0]) : AngleRef{-1, 0, op.params[0]}; break;
@@ -75,11 +84,11 @@ std::vector<DevOp> compile(const Circuit& ansatz) {
                                                   ? to_angle_ref(op.symbolic[i]) : AngleRef{-1, 0, op.params[i]};
                                     (i == 0 ? d.a0 : i == 1 ? d.a1 : d.a2) = ar;
                                 } break;
-            case GateType::CRX: d.target = op.qubits[1]; d.control = static_cast<int>(op.qubits[0]); d.shape = Shape::RX;
+            case GateType::CRX: d.target = op.qubits[1]; d.control_mask = bit(op.qubits[0]); d.shape = Shape::RX;
                                 d.a0 = op.is_parametric() ? to_angle_ref(op.symbolic[0]) : AngleRef{-1, 0, op.params[0]}; break;
-            case GateType::CRY: d.target = op.qubits[1]; d.control = static_cast<int>(op.qubits[0]); d.shape = Shape::RY;
+            case GateType::CRY: d.target = op.qubits[1]; d.control_mask = bit(op.qubits[0]); d.shape = Shape::RY;
                                 d.a0 = op.is_parametric() ? to_angle_ref(op.symbolic[0]) : AngleRef{-1, 0, op.params[0]}; break;
-            case GateType::CRZ: d.target = op.qubits[1]; d.control = static_cast<int>(op.qubits[0]); d.shape = Shape::RZ;
+            case GateType::CRZ: d.target = op.qubits[1]; d.control_mask = bit(op.qubits[0]); d.shape = Shape::RZ;
                                 d.a0 = op.is_parametric() ? to_angle_ref(op.symbolic[0]) : AngleRef{-1, 0, op.params[0]}; break;
 
             case GateType::SWAP: d.is_swap = true; d.qa = static_cast<int>(op.qubits[0]); d.qb = static_cast<int>(op.qubits[1]); break;
@@ -191,8 +200,7 @@ std::vector<double> expectation_batch(sycl::queue& q, const Circuit& ansatz,
         }
 
         const std::uint64_t mask_t = std::uint64_t(1) << d.target;
-        const std::uint64_t mask_c = d.control >= 0 ? (std::uint64_t(1) << d.control) : 0;
-        const bool controlled = d.control >= 0;
+        const std::uint64_t mask_c = d.control_mask;
 
         eq.parallel_for(sycl::range<2>(B, dim / 2), [=](sycl::id<2> id) {
             const std::size_t b = id[0], k2 = id[1];
@@ -200,7 +208,7 @@ std::vector<double> expectation_batch(sycl::queue& q, const Circuit& ansatz,
             const std::size_t high = k2 & ~(mask_t - 1);
             const std::size_t i0 = (high << 1) | low;
             const std::size_t i1 = i0 | mask_t;
-            if (controlled && !(i0 & mask_c)) return;
+            if ((i0 & mask_c) != mask_c) return;   // some control is |0>
 
             Complex m0, m1, m2, m3;
             if (d.shape == Shape::Fixed) {

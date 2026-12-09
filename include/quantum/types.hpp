@@ -46,11 +46,13 @@ enum class GateType {
     H, X, Y, Z, S, T, U,
     RX, RY, RZ,
     CNOT, CZ, SWAP, CRX, CRY, CRZ,
+    MCX,
     MEASURE
 };
 
 // A single scheduled operation. `qubits` holds 1 or 2 target indices
-// depending on the gate; `params` holds the angle for parameterized gates.
+// depending on the gate (MCX: every control, then the target last);
+// `params` holds the angle for parameterized gates.
 struct GateOp {
     GateType type;
     std::vector<std::size_t> qubits;

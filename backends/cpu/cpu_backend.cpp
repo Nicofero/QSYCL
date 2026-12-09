@@ -70,6 +70,34 @@ void CPUBackend::apply_controlled_matrix(std::size_t control, std::size_t target
     }).wait();
 }
 
+void CPUBackend::apply_multi_controlled_matrix(const std::vector<std::size_t>& controls,
+                                               std::size_t target, const Matrix2x2& m) {
+    std::size_t dim = state_.size();
+    std::size_t mask_t = std::size_t(1) << target;
+    std::size_t mask_c = 0;
+    for (std::size_t c : controls) mask_c |= std::size_t(1) << c;
+
+    sycl::buffer<Complex, 1> buf(state_.data(), sycl::range<1>(dim));
+    queue_.submit([&](sycl::handler& h) {
+        auto acc = buf.get_access<sycl::access::mode::read_write>(h);
+        Matrix2x2 mat = m;
+        h.parallel_for(sycl::range<1>(dim / 2), [=](sycl::id<1> idx) {
+            std::size_t i = idx[0];
+            std::size_t low = i & (mask_t - 1);
+            std::size_t high = i & ~(mask_t - 1);
+            std::size_t i0 = (high << 1) | low;
+            std::size_t i1 = i0 | mask_t;
+
+            if ((i0 & mask_c) == mask_c) { // all controls set (same on i0 and i1)
+                Complex a0 = acc[i0];
+                Complex a1 = acc[i1];
+                acc[i0] = mat[0] * a0 + mat[1] * a1;
+                acc[i1] = mat[2] * a0 + mat[3] * a1;
+            }
+        });
+    }).wait();
+}
+
 void CPUBackend::apply_swap_gate(std::size_t qubit_a, std::size_t qubit_b) {
     std::size_t dim = state_.size();
     std::size_t mask_a = std::size_t(1) << qubit_a;
@@ -111,6 +139,8 @@ void CPUBackend::apply_gate(const GateOp& op) {
         case GateType::CRY:  apply_controlled_matrix(op.qubits[0], op.qubits[1], RY(op.params[0])); break;
         case GateType::CRZ:  apply_controlled_matrix(op.qubits[0], op.qubits[1], RZ(op.params[0])); break;
         case GateType::SWAP: apply_swap_gate(op.qubits[0], op.qubits[1]); break;
+        case GateType::MCX:  apply_multi_controlled_matrix(
+                                 {op.qubits.begin(), op.qubits.end() - 1}, op.qubits.back(), X()); break;
         case GateType::MEASURE: break;
     }
 }

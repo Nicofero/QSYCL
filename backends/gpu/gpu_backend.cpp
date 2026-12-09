@@ -91,6 +91,32 @@ void GPUBackend::apply_controlled_matrix(std::size_t control, std::size_t target
     }).wait();
 }
 
+void GPUBackend::apply_multi_controlled_matrix(const std::vector<std::size_t>& controls,
+                                               std::size_t target, const Matrix2x2& m) {
+    if (!state_dev_) throw std::runtime_error("GPUBackend::apply_gate called before initialize()");
+
+    std::size_t mask_t = std::size_t(1) << target;
+    std::size_t mask_c = 0;
+    for (std::size_t c : controls) mask_c |= std::size_t(1) << c;
+    Complex* state = state_dev_;
+    Matrix2x2 mat = m;
+
+    queue_.parallel_for(sycl::range<1>(dim_ / 2), [=](sycl::id<1> idx) {
+        std::size_t i = idx[0];
+        std::size_t low = i & (mask_t - 1);
+        std::size_t high = i & ~(mask_t - 1);
+        std::size_t i0 = (high << 1) | low;
+        std::size_t i1 = i0 | mask_t;
+
+        if ((i0 & mask_c) == mask_c) {
+            Complex a0 = state[i0];
+            Complex a1 = state[i1];
+            state[i0] = mat[0] * a0 + mat[1] * a1;
+            state[i1] = mat[2] * a0 + mat[3] * a1;
+        }
+    }).wait();
+}
+
 void GPUBackend::apply_swap_gate(std::size_t qubit_a, std::size_t qubit_b) {
     if (!state_dev_) throw std::runtime_error("GPUBackend::apply_gate called before initialize()");
 
@@ -130,6 +156,8 @@ void GPUBackend::apply_gate(const GateOp& op) {
         case GateType::CRY:  apply_controlled_matrix(op.qubits[0], op.qubits[1], RY(op.params[0])); break;
         case GateType::CRZ:  apply_controlled_matrix(op.qubits[0], op.qubits[1], RZ(op.params[0])); break;
         case GateType::SWAP: apply_swap_gate(op.qubits[0], op.qubits[1]); break;
+        case GateType::MCX:  apply_multi_controlled_matrix(
+                                 {op.qubits.begin(), op.qubits.end() - 1}, op.qubits.back(), X()); break;
         case GateType::MEASURE: break;
     }
 }
