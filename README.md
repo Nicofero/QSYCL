@@ -63,6 +63,22 @@ Chainable gate calls: `h`, `x`, `y`, `z`, `s`, `t`, `rx`, `ry`, `rz`, `cnot`, `c
 
 Multi-controlled X: `ccx(a, b, target)` (Toffoli) and `mcx({c0, c1, ...}, target)` for any number of controls. They are recorded as one `GateType::MCX` op (`qubits = {controls..., target}`). The CPU and GPU backends apply it natively in a single kernel. CUNQA and the QPU backends decompose it into `h`/`cx`/`rz`/`t`/`tdg`: 6 CNOTs for a Toffoli, and 2^(k+1)-2 CNOTs for k ≥ 3 controls, so keep k small on those backends.
 
+Print any circuit with `std::cout << circuit;` (or `circuit.draw()` for the string):
+
+```
+     ┌───┐              ┌─┐
+q_0: ┤ H ├──■───────────┤M├───
+     └───┘┌─┴─┐┌───────┐└╥┘
+q_1: ─────┤ X ├┤ Rz(π) ├─╫────
+          └───┘└───────┘ ║ ┌─┐
+q_2: ────────────────────╫─┤M├
+                         ║ └╥┘
+c: 2/════════════════════╩══╩═
+                         0  1
+```
+
+`■` marks a control and `X` the ends of a swap. Measurements go down to the classical register `c`, labelled with their bit position in the result. Symbolic parameters print as `θ[0]`, `θ[1]`, ... Lines longer than 80 characters fold; use `circuit.draw(width)` to change width, or `circuit.draw(0)` to never fold.
+
 ### Importing OpenQASM
 
 Existing OpenQASM 2.0 programs (and the matching OpenQASM 3 subset) can be imported as a `Circuit` and run on any backend:

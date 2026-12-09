@@ -46,6 +46,7 @@ add_library(quantum_core
     src/native_vqa.cpp
     src/shot_expectation.cpp
     src/qasm_import.cpp
+    src/circuit_draw.cpp
 )
 target_include_directories(quantum_core PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
@@ -323,6 +324,10 @@ if(BUILD_TESTS)
     # OpenQASM importer: every gate lowering vs its exact unitary. Host-only.
     add_executable(test_qasm tests/test_qasm.cpp)
     target_link_libraries(test_qasm PRIVATE quantum_core)
+
+    # Circuit::draw() ASCII diagrams. Host-only.
+    add_executable(test_draw tests/test_draw.cpp)
+    target_link_libraries(test_draw PRIVATE quantum_core)
 endif()
 
 # --- Example CUNQA ---

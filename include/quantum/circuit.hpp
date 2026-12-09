@@ -4,6 +4,8 @@
 #include "quantum/parameter.hpp"
 #include <vector>
 #include <cstddef>
+#include <iosfwd>
+#include <string>
 
 namespace quantum {
 
@@ -77,6 +79,26 @@ public:
     Circuit bind(const std::vector<double>& theta,
                  int shift_op = -1, double shift = 0.0) const;
 
+    // Text diagram in the style of Qiskit's text drawer (Unicode box
+    // characters), one wire per qubit, qubit 0 on top. Depends only on the
+    // gate list, never on a backend. Gates are packed into the earliest
+    // column where they fit. ■ marks a control, X a swap; measurements go
+    // down to a classical register "c" labelled with their bit position.
+    // Symbolic angles print as θ[0], 2*θ[1] + 0.5; multiples of pi as π/2.
+    // Lines longer than `max_width` characters fold like Qiskit's (» at the
+    // end of a line, « on its continuation); 0 never folds.
+    //
+    //        ┌───┐              ┌─┐
+    //   q_0: ┤ H ├──■───────────┤M├───
+    //        └───┘┌─┴─┐┌───────┐└╥┘
+    //   q_1: ─────┤ X ├┤ Rz(π) ├─╫────
+    //             └───┘└───────┘ ║ ┌─┐
+    //   q_2: ────────────────────╫─┤M├
+    //                            ║ └╥┘
+    //   c: 2/════════════════════╩══╩═
+    //                            0  1
+    std::string draw(std::size_t max_width = 80) const;
+
     std::size_t num_qubits() const { return num_qubits_; }
     const std::vector<GateOp>& operations() const { return ops_; }
     const std::vector<std::size_t>& measured_qubits() const { return measured_; }
@@ -90,5 +112,8 @@ private:
     std::vector<GateOp> ops_;
     std::vector<std::size_t> measured_;
 };
+
+// Same as os << circuit.draw() (folded at 80 characters).
+std::ostream& operator<<(std::ostream& os, const Circuit& circuit);
 
 } // namespace quantum
