@@ -94,7 +94,7 @@ private:
 
     // CompilerConfig knobs -- see build_config_json() in the .cpp for
     // what these map to on the wire.
-    unsigned optimization_level_ = 1; // 0-3, see tket_opt_value() in .cpp
+    unsigned optimization_level_ = 1; // 0-2 (env QMIO_OPTIMIZATION_LEVEL), see tket_opt_value() in .cpp
     std::string results_format_ = "binary_count"; // only this one is implemented
     std::optional<double> repetition_period_;
 

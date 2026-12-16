@@ -173,6 +173,10 @@ QmioBackend::QmioBackend(std::string endpoint, std::unique_ptr<Backend> fallback
       recv_timeout_(std::chrono::milliseconds(env_u64("QMIO_RECV_TIMEOUT_MS", 30'000))),
       retry_backoff_(std::chrono::milliseconds(env_u64("QMIO_RETRY_BACKOFF_MS", 100))),
       max_retries_(static_cast<std::size_t>(env_u64("QMIO_MAX_RETRIES", 3))) {
+    // QMIO_OPTIMIZATION_LEVEL=0|1|2 selects the TketOptimizations sent in the
+    // config (default 1, DefaultMappingPass); tket_opt_value() rejects others.
+    optimization_level_ = static_cast<unsigned>(env_u64("QMIO_OPTIMIZATION_LEVEL", optimization_level_));
+    tket_opt_value(optimization_level_);
     endpoint_ = endpoint.empty() ? std::string() : std::move(endpoint);
     if (endpoint_.empty()) {
         if (const char* env_endpoint = std::getenv("ZMQ_SERVER")) {
@@ -356,7 +360,7 @@ QPUBackend::SampleResult QmioBackend::submit_circuit(
     std::string config_json = build_config_json(shots);
 
     if (qmio_debug()) {
-        std::cerr << "[QmioBackend] program:\n" << program << "\n"
+        std::cerr << "[QmioBackend] program (optimization level " << optimization_level_ << "):\n" << program << "\n"
                   << "[QmioBackend] config:\n" << config_json << "\n";
     }
 
@@ -378,6 +382,15 @@ QPUBackend::SampleResult QmioBackend::submit_circuit(
     } catch (const json::parse_error& e) {
         throw std::runtime_error(std::string("QmioBackend: the QPU reply is not valid JSON (") + e.what() +
                                  "); reply: " + truncated(decoded.get<std::string>()));
+    }
+
+    // The QMIO server reports its own failures as {"Exception": "<Python repr>"}
+    // instead of results: surface that as what it is.
+    if (reply_json.is_object() && reply_json.contains("Exception")) {
+        const json& ex = reply_json.at("Exception");
+        throw std::runtime_error("QmioBackend: the QMIO server failed to run the circuit: " +
+                                 truncated(ex.is_string() ? ex.get<std::string>() : ex.dump()) +
+                                 " (rerun with QMIO_DEBUG=1 to print the submitted program)");
     }
 
     json counts;
