@@ -8,6 +8,7 @@
 
 #include <cctype>
 #include <cstdlib>
+#include <iostream>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -38,6 +39,22 @@ std::uint64_t env_u64(const char* name, std::uint64_t default_value) {
     } catch (...) {
         return default_value;
     }
+}
+
+// QMIO_DEBUG=1 (any value other than 0): print every submitted program, its
+// config and the QPU's raw reply to stderr.
+bool qmio_debug() {
+    static const bool on = [] {
+        const char* v = std::getenv("QMIO_DEBUG");
+        return v && *v && std::string(v) != "0";
+    }();
+    return on;
+}
+
+// At most `limit` characters of `s`, for error messages.
+std::string truncated(const std::string& s, std::size_t limit = 2000) {
+    if (s.size() <= limit) return s;
+    return s.substr(0, limit) + "... [" + std::to_string(s.size() - limit) + " more characters]";
 }
 
 // Map a results-format name to its (InlineResultsProcessing,
@@ -338,8 +355,10 @@ QPUBackend::SampleResult QmioBackend::submit_circuit(
     std::string program = to_qasm2(num_qubits_, gate_buffer_, qubits);
     std::string config_json = build_config_json(shots);
 
-    // std::cout << "[QmioBackend] program:\n" << program << "\n";
-    // std::cout << "[QmioBackend] config_json:\n" << config_json << "\n";
+    if (qmio_debug()) {
+        std::cerr << "[QmioBackend] program:\n" << program << "\n"
+                  << "[QmioBackend] config:\n" << config_json << "\n";
+    }
 
     auto request = safe_pickle::encode_str_tuple(program, config_json);
     auto reply_bytes = send_and_receive(request);
@@ -348,9 +367,26 @@ QPUBackend::SampleResult QmioBackend::submit_circuit(
     // The reply is typically a pickled JSON string; a server that
     // pickles a dict directly instead is accepted as a defensive
     // fallback, matching the reference client.
-    json reply_json = decoded.is_string() ? json::parse(decoded.get<std::string>()) : decoded;
+    if (qmio_debug()) {
+        std::cerr << "[QmioBackend] raw reply ("
+                  << (decoded.is_string() ? "pickled string" : "pickled object") << "):\n"
+                  << (decoded.is_string() ? decoded.get<std::string>() : decoded.dump(2)) << "\n";
+    }
+    json reply_json;
+    try {
+        reply_json = decoded.is_string() ? json::parse(decoded.get<std::string>()) : decoded;
+    } catch (const json::parse_error& e) {
+        throw std::runtime_error(std::string("QmioBackend: the QPU reply is not valid JSON (") + e.what() +
+                                 "); reply: " + truncated(decoded.get<std::string>()));
+    }
 
-    json counts = counts_from_json(reply_json);
+    json counts;
+    try {
+        counts = counts_from_json(reply_json);
+    } catch (const std::runtime_error& e) {
+        // Include what the QPU actually sent: without it this error can't be diagnosed.
+        throw std::runtime_error(std::string(e.what()) + "; reply: " + truncated(reply_json.dump()));
+    }
 
     SampleResult result;
     result.outcomes.reserve(shots);
