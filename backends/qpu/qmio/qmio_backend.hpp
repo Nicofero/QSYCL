@@ -98,6 +98,7 @@ private:
     std::string results_format_ = "binary_count"; // only this one is implemented
     std::optional<double> repetition_period_;
     std::vector<std::size_t> qubit_map_; // QMIO_QUBIT_MAP: program qubit i -> physical qubit
+    std::vector<std::pair<std::size_t, std::size_t>> couplings_; // native CNOTs (QMIO_COUPLINGS)
 
     std::string build_config_json(std::size_t shots) const;
 

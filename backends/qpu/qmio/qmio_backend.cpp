@@ -88,6 +88,42 @@ std::vector<std::size_t> parse_qubit_map(const char* text) {
     return map;
 }
 
+// QMIO only runs CNOTs in their native direction (control -> target) and
+// rejects the reverse (job 634110, all ordered pairs of physical qubits 0-7).
+// These are the native pairs found there; the exporter writes a reversed CNOT
+// as H.H CX H.H and rejects uncoupled pairs. Qubits above 7 were not probed and
+// are passed through unchanged. Override with QMIO_COUPLINGS="a>b,c>d,..."
+// (an empty value disables the check).
+const std::vector<Coupling> kQmioCouplings = {{0, 1}, {2, 1}, {2, 3}, {4, 3}, {5, 4}, {6, 3}, {7, 0}};
+
+std::vector<Coupling> parse_couplings(const char* text) {
+    if (!text) return kQmioCouplings;
+    std::vector<Coupling> out;
+    std::string token;
+    auto flush = [&] {
+        if (token.empty()) return;
+        const auto arrow = token.find('>');
+        try {
+            if (arrow == std::string::npos) throw std::invalid_argument(token);
+            std::string a = token.substr(0, arrow), b = token.substr(arrow + 1);
+            if (!a.empty() && a.back() == '-') a.pop_back(); // also accept "a->b"
+            std::size_t ua = 0, ub = 0;
+            const std::size_t c = std::stoul(a, &ua), t = std::stoul(b, &ub);
+            if (ua != a.size() || ub != b.size() || c == t) throw std::invalid_argument(token);
+            out.emplace_back(c, t);
+        } catch (...) {
+            throw std::runtime_error("QMIO_COUPLINGS: '" + token + "' is not a 'control>target' pair");
+        }
+        token.clear();
+    };
+    for (const char* c = text; *c; ++c) {
+        if (*c == ',' || std::isspace(static_cast<unsigned char>(*c))) flush();
+        else token.push_back(*c);
+    }
+    flush();
+    return out;
+}
+
 // At most `limit` characters of `s`, for error messages.
 std::string truncated(const std::string& s, std::size_t limit = 2000) {
     if (s.size() <= limit) return s;
@@ -215,6 +251,7 @@ QmioBackend::QmioBackend(std::string endpoint, std::unique_ptr<Backend> fallback
     optimization_level_ = static_cast<unsigned>(env_u64("QMIO_OPTIMIZATION_LEVEL", optimization_level_));
     tket_opt_value(optimization_level_);
     qubit_map_ = parse_qubit_map(std::getenv("QMIO_QUBIT_MAP"));
+    couplings_ = parse_couplings(std::getenv("QMIO_COUPLINGS"));
     endpoint_ = endpoint.empty() ? std::string() : std::move(endpoint);
     if (endpoint_.empty()) {
         if (const char* env_endpoint = std::getenv("ZMQ_SERVER")) {
@@ -404,7 +441,7 @@ QPUBackend::SampleResult QmioBackend::submit_circuit(
     // readout keeps QSYCL's convention.
     std::string program;
     if (qubit_map_.empty()) {
-        program = to_qasm2(num_qubits_, gate_buffer_, qubits);
+        program = to_qasm2(num_qubits_, gate_buffer_, qubits, couplings_);
     } else {
         if (qubit_map_.size() < num_qubits_) {
             throw std::runtime_error("QmioBackend: QMIO_QUBIT_MAP lists " + std::to_string(qubit_map_.size()) +
@@ -416,7 +453,7 @@ QPUBackend::SampleResult QmioBackend::submit_circuit(
         std::vector<std::size_t> measured = qubits;
         for (auto& q : measured) q = qubit_map_[q];
         const std::size_t reg = *std::max_element(qubit_map_.begin(), qubit_map_.begin() + num_qubits_) + 1;
-        program = to_qasm2(reg, mapped, measured);
+        program = to_qasm2(reg, mapped, measured, couplings_);
     }
     std::string config_json = build_config_json(shots);
 

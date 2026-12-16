@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <functional>
 #include <iomanip>
 #include <limits>
 #include <ostream>
@@ -33,9 +34,9 @@ bool one_of(const std::string& s, std::initializer_list<const char*> options) {
 // (phase pi*x_1...x_m = sum over non-empty subsets S of
 // (-1)^(|S|-1) * pi/2^(m-1) * XOR(S)). Exact up to a global phase;
 // 2^(k+1)-1 rz and 2^(k+1)-2 cx for k controls.
-void write_mcx(std::ostream& out, const std::vector<std::size_t>& qs) {
+void write_mcx(std::ostream& out, const std::vector<std::size_t>& qs,
+               const std::function<void(std::size_t, std::size_t)>& cx) {
     auto q = [](std::size_t i) { return "q[" + std::to_string(i) + "]"; };
-    auto cx = [&](std::size_t c, std::size_t t) { out << "cx " << q(c) << "," << q(t) << ";\n"; };
     auto one = [&](const char* g, std::size_t t) { out << g << " " << q(t) << ";\n"; };
     const std::size_t target = qs.back();
 
@@ -77,12 +78,74 @@ void write_mcx(std::ostream& out, const std::vector<std::size_t>& qs) {
     one("h", target);
 }
 
+// Writes CNOTs that respect a device's native directions. With no couplings
+// given, every CNOT is written as requested. Otherwise, for qubits the list
+// covers (any qubit appearing in it), cx(c,t) is written as is when c->t is
+// native, as H.H cx(t,c) H.H when only t->c is, and rejected when the pair is
+// not coupled. Qubits outside the list pass through unchanged.
+class CxWriter {
+public:
+    CxWriter(std::ostream& out, const std::vector<Coupling>& native) : out_(out), native_(native) {
+        for (const auto& [c, t] : native_) {
+            known_.push_back(c);
+            known_.push_back(t);
+        }
+    }
+
+    bool constrained() const { return !native_.empty(); }
+    bool native(std::size_t c, std::size_t t) const {
+        return std::find(native_.begin(), native_.end(), Coupling{c, t}) != native_.end();
+    }
+
+    void operator()(std::size_t c, std::size_t t) const {
+        if (!constrained() || native(c, t) || !covered(c) || !covered(t)) {
+            write(c, t);
+        } else if (native(t, c)) {
+            // CX(c->t) = (H x H) CX(t->c) (H x H)
+            h(c); h(t);
+            write(t, c);
+            h(c); h(t);
+        } else {
+            throw std::runtime_error("to_qasm2: qubits " + std::to_string(c) + " and " + std::to_string(t) +
+                                     " are not coupled on this device (native CNOTs: " + list() +
+                                     "); place the circuit on coupled qubits");
+        }
+    }
+
+    // CZ is symmetric: use whichever direction is native (H on the target side).
+    void cz(std::size_t a, std::size_t b) const {
+        if (!constrained()) {
+            out_ << "cz q[" << a << "],q[" << b << "];\n";
+        } else if (native(b, a) && !native(a, b)) {
+            h(a); write(b, a); h(a);
+        } else {
+            h(b); (*this)(a, b); h(b);
+        }
+    }
+
+private:
+    std::ostream& out_;
+    const std::vector<Coupling>& native_;
+    std::vector<std::size_t> known_;
+
+    bool covered(std::size_t q) const { return std::find(known_.begin(), known_.end(), q) != known_.end(); }
+    void write(std::size_t c, std::size_t t) const { out_ << "cx q[" << c << "],q[" << t << "];\n"; }
+    void h(std::size_t q) const { out_ << "h q[" << q << "];\n"; }
+    std::string list() const {
+        std::string s;
+        for (const auto& [c, t] : native_) s += (s.empty() ? "" : ", ") + std::to_string(c) + "->" + std::to_string(t);
+        return s;
+    }
+};
+
 } // namespace
 
 std::string to_qasm2(std::size_t num_qubits,
                       const std::vector<GateOp>& gates,
-                      const std::vector<std::size_t>& measured_qubits) {
+                      const std::vector<std::size_t>& measured_qubits,
+                      const std::vector<Coupling>& native_cx) {
     std::ostringstream out;
+    const CxWriter cx(out, native_cx);
     // Full double precision: the default 6 digits would distort angles.
     out << std::setprecision(std::numeric_limits<double>::max_digits10);
     out << "OPENQASM 3.0;\n";
@@ -111,9 +174,9 @@ std::string to_qasm2(std::size_t num_qubits,
                 throw std::runtime_error("to_qasm2: gate 'swap' needs two qubits");
             }
             const auto a = op.qubits[0], b = op.qubits[1];
-            out << "cx q[" << a << "],q[" << b << "];\n";
-            out << "cx q[" << b << "],q[" << a << "];\n";
-            out << "cx q[" << a << "],q[" << b << "];\n";
+            cx(a, b);
+            cx(b, a);
+            cx(a, b);
         } else if (label == "u") {
             // QSYCL's U(theta, phi, lambda) is qelib1's u3 (same matrix).
             if (op.qubits.empty() || op.params.size() < 3) {
@@ -126,7 +189,9 @@ std::string to_qasm2(std::size_t num_qubits,
                 throw std::runtime_error(
                     "to_qasm2: gate '" + op.label + "' needs two qubits");
             }
-            out << qasm_name << " q[" << op.qubits[0] << "],q[" << op.qubits[1] << "];\n";
+            if (label == "cx") cx(op.qubits[0], op.qubits[1]);
+            else if (label == "cz") cx.cz(op.qubits[0], op.qubits[1]);
+            else out << qasm_name << " q[" << op.qubits[0] << "],q[" << op.qubits[1] << "];\n";
         } else if (one_of(label, {"rx", "ry", "rz", "p", "u1"})) {
             if (op.qubits.empty() || op.params.empty()) {
                 throw std::runtime_error(
@@ -147,22 +212,22 @@ std::string to_qasm2(std::size_t num_qubits,
 
             if (label == "crz") {
                 out << "rz(" << theta / 2.0 << ") q[" << target << "];\n";
-                out << "cx q[" << control << "],q[" << target << "];\n";
+                cx(control, target);
                 out << "rz(" << -theta / 2.0 << ") q[" << target << "];\n";
-                out << "cx q[" << control << "],q[" << target << "];\n";
+                cx(control, target);
 
             } else if (label == "cry") {
                 out << "ry(" << theta / 2.0 << ") q[" << target << "];\n";
-                out << "cx q[" << control << "],q[" << target << "];\n";
+                cx(control, target);
                 out << "ry(" << -theta / 2.0 << ") q[" << target << "];\n";
-                out << "cx q[" << control << "],q[" << target << "];\n";
+                cx(control, target);
 
             } else { // crx
                 out << "h q[" << target << "];\n";
                 out << "rz(" << theta / 2.0 << ") q[" << target << "];\n";
-                out << "cx q[" << control << "],q[" << target << "];\n";
+                cx(control, target);
                 out << "rz(" << -theta / 2.0 << ") q[" << target << "];\n";
-                out << "cx q[" << control << "],q[" << target << "];\n";
+                cx(control, target);
                 out << "h q[" << target << "];\n";
             }
         }
@@ -171,7 +236,7 @@ std::string to_qasm2(std::size_t num_qubits,
                 throw std::runtime_error(
                     "to_qasm2: gate 'mcx' needs at least one control and a target");
             }
-            write_mcx(out, op.qubits);
+            write_mcx(out, op.qubits, std::cref(cx));
         }
         else {
             throw std::runtime_error(
