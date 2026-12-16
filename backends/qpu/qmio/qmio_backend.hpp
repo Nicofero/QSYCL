@@ -97,6 +97,7 @@ private:
     unsigned optimization_level_ = 1; // 0-2 (env QMIO_OPTIMIZATION_LEVEL), see tket_opt_value() in .cpp
     std::string results_format_ = "binary_count"; // only this one is implemented
     std::optional<double> repetition_period_;
+    std::vector<std::size_t> qubit_map_; // QMIO_QUBIT_MAP: program qubit i -> physical qubit
 
     std::string build_config_json(std::size_t shots) const;
 

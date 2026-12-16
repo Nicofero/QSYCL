@@ -6,6 +6,7 @@
 
 #include <zmq.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <iostream>
@@ -49,6 +50,42 @@ bool qmio_debug() {
         return v && *v && std::string(v) != "0";
     }();
     return on;
+}
+
+// QMIO_QUBIT_MAP="a,b,c,...": program qubit i runs on physical qubit map[i].
+// Empty/unset = identity. QMIO runs q[i] on physical qubit i
+// (physical_qubit_indices is null in its replies) and rejects two-qubit gates
+// on uncoupled pairs (job 634045: cx q[0],q[1] runs, cx q[1],q[2] does not),
+// so this selects a coupled, well-calibrated set of qubits.
+std::vector<std::size_t> parse_qubit_map(const char* text) {
+    std::vector<std::size_t> map;
+    if (!text) return map;
+    std::string token;
+    std::uint64_t seen_low = 0;
+    std::vector<std::size_t> seen_high;
+    auto flush = [&] {
+        if (token.empty()) return;
+        std::size_t q = 0;
+        try {
+            std::size_t used = 0;
+            q = std::stoul(token, &used);
+            if (used != token.size()) throw std::invalid_argument(token);
+        } catch (...) {
+            throw std::runtime_error("QMIO_QUBIT_MAP: '" + token + "' is not a qubit index");
+        }
+        const bool dup = q < 64 ? ((seen_low >> q) & 1u) != 0
+                                : std::find(seen_high.begin(), seen_high.end(), q) != seen_high.end();
+        if (dup) throw std::runtime_error("QMIO_QUBIT_MAP: physical qubit " + token + " listed twice");
+        if (q < 64) seen_low |= std::uint64_t(1) << q; else seen_high.push_back(q);
+        map.push_back(q);
+        token.clear();
+    };
+    for (const char* c = text; *c; ++c) {
+        if (*c == ',' || std::isspace(static_cast<unsigned char>(*c))) flush();
+        else token.push_back(*c);
+    }
+    flush();
+    return map;
 }
 
 // At most `limit` characters of `s`, for error messages.
@@ -177,6 +214,7 @@ QmioBackend::QmioBackend(std::string endpoint, std::unique_ptr<Backend> fallback
     // config (default 1, DefaultMappingPass); tket_opt_value() rejects others.
     optimization_level_ = static_cast<unsigned>(env_u64("QMIO_OPTIMIZATION_LEVEL", optimization_level_));
     tket_opt_value(optimization_level_);
+    qubit_map_ = parse_qubit_map(std::getenv("QMIO_QUBIT_MAP"));
     endpoint_ = endpoint.empty() ? std::string() : std::move(endpoint);
     if (endpoint_.empty()) {
         if (const char* env_endpoint = std::getenv("ZMQ_SERVER")) {
@@ -217,7 +255,12 @@ QmioBackend::~QmioBackend() = default;
 
 std::string QmioBackend::device_name() const {
     if (device_available_) {
-        return "QMIO (" + endpoint_ + ")";
+        std::string s = "QMIO (" + endpoint_;
+        if (!qubit_map_.empty()) {
+            s += ", physical qubits";
+            for (std::size_t i = 0; i < qubit_map_.size(); ++i) s += (i ? "," : " ") + std::to_string(qubit_map_[i]);
+        }
+        return s + ")";
     }
     return "QMIO (fallback: " + fallback().device_name() + ")";
 }
@@ -356,7 +399,25 @@ std::vector<std::uint8_t> QmioBackend::send_and_receive(
 
 QPUBackend::SampleResult QmioBackend::submit_circuit(
     const std::vector<std::size_t>& qubits, std::size_t shots) {
-    std::string program = to_qasm2(num_qubits_, gate_buffer_, qubits);
+    // Optional relabelling onto chosen physical qubits (QMIO_QUBIT_MAP). Only the
+    // qubit indices change: c[j] still holds the j-th requested qubit, so the
+    // readout keeps QSYCL's convention.
+    std::string program;
+    if (qubit_map_.empty()) {
+        program = to_qasm2(num_qubits_, gate_buffer_, qubits);
+    } else {
+        if (qubit_map_.size() < num_qubits_) {
+            throw std::runtime_error("QmioBackend: QMIO_QUBIT_MAP lists " + std::to_string(qubit_map_.size()) +
+                                     " physical qubits, the circuit needs " + std::to_string(num_qubits_));
+        }
+        std::vector<GateOp> mapped = gate_buffer_;
+        for (auto& op : mapped)
+            for (auto& q : op.qubits) q = qubit_map_[q];
+        std::vector<std::size_t> measured = qubits;
+        for (auto& q : measured) q = qubit_map_[q];
+        const std::size_t reg = *std::max_element(qubit_map_.begin(), qubit_map_.begin() + num_qubits_) + 1;
+        program = to_qasm2(reg, mapped, measured);
+    }
     std::string config_json = build_config_json(shots);
 
     if (qmio_debug()) {
@@ -404,7 +465,9 @@ QPUBackend::SampleResult QmioBackend::submit_circuit(
     SampleResult result;
     result.outcomes.reserve(shots);
     for (auto& [bitstring, count] : counts.items()) {
-        unsigned long long value = std::stoull(bitstring, nullptr, 2);
+        // QMIO's keys put c[0] first (leftmost); std::stoull would read it as the
+        // highest bit and reverse every readout.
+        const unsigned long long value = readout_from_clbit_key(bitstring, qubits.size());
         std::uint64_t n = count.get<std::uint64_t>();
         for (std::uint64_t i = 0; i < n; ++i) {
             result.outcomes.push_back(value);

@@ -336,6 +336,12 @@ if(BUILD_TESTS)
     target_include_directories(test_sampling PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
     target_link_libraries(test_sampling PRIVATE quantum_core)
 
+    # OpenQASM export for QMIO (round trip through the importer) and QMIO result
+    # keys. Needs no QPU and no ZeroMQ, so it builds without ENABLE_QPU_BACKEND.
+    add_executable(test_qmio_export tests/test_qmio_export.cpp backends/qpu/utils/qasm2_export.cpp)
+    target_include_directories(test_qmio_export PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/backends/qpu/utils)
+    target_link_libraries(test_qmio_export PRIVATE quantum_core)
+
     # Circuit::draw() ASCII diagrams. Host-only.
     add_executable(test_draw tests/test_draw.cpp)
     target_link_libraries(test_draw PRIVATE quantum_core)

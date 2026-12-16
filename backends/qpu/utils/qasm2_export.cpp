@@ -1,6 +1,7 @@
 #include "qasm2_export.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include <limits>
 #include <ostream>
@@ -103,7 +104,24 @@ std::string to_qasm2(std::size_t num_qubits,
                     "to_qasm2: gate '" + op.label + "' has no target qubit");
             }
             out << qasm_name << " q[" << op.qubits[0] << "];\n";
-        } else if (one_of(label, {"cx", "cy", "cz", "swap", "ch"})) {
+        } else if (label == "swap") {
+            // The QMIO server rejects "swap" (TypeError on the server, job 634045),
+            // so write it as the equivalent three CNOTs.
+            if (op.qubits.size() < 2) {
+                throw std::runtime_error("to_qasm2: gate 'swap' needs two qubits");
+            }
+            const auto a = op.qubits[0], b = op.qubits[1];
+            out << "cx q[" << a << "],q[" << b << "];\n";
+            out << "cx q[" << b << "],q[" << a << "];\n";
+            out << "cx q[" << a << "],q[" << b << "];\n";
+        } else if (label == "u") {
+            // QSYCL's U(theta, phi, lambda) is qelib1's u3 (same matrix).
+            if (op.qubits.empty() || op.params.size() < 3) {
+                throw std::runtime_error("to_qasm2: gate 'U' needs a qubit and three parameters");
+            }
+            out << "u3(" << op.params[0] << "," << op.params[1] << "," << op.params[2] << ") q["
+                << op.qubits[0] << "];\n";
+        } else if (one_of(label, {"cx", "cy", "cz", "ch"})) {
             if (op.qubits.size() < 2) {
                 throw std::runtime_error(
                     "to_qasm2: gate '" + op.label + "' needs two qubits");
@@ -167,6 +185,26 @@ std::string to_qasm2(std::size_t num_qubits,
     }
 
     return out.str();
+}
+
+unsigned long long readout_from_clbit_key(const std::string& key, std::size_t num_clbits) {
+    std::string bits;
+    for (char ch : key) {
+        if (ch == '0' || ch == '1') bits.push_back(ch);
+        else if (!std::isspace(static_cast<unsigned char>(ch)))
+            throw std::runtime_error("readout_from_clbit_key: unexpected character in result key '" + key + "'");
+    }
+    if (bits.size() != num_clbits) {
+        throw std::runtime_error("readout_from_clbit_key: result key '" + key + "' has " +
+                                 std::to_string(bits.size()) + " bits, expected " + std::to_string(num_clbits));
+    }
+    if (num_clbits > 64) throw std::runtime_error("readout_from_clbit_key: more than 64 classical bits");
+    // Character j is c[j], and to_qasm2 measures the j-th requested qubit into
+    // c[j], so character j becomes readout bit j (QSYCL's convention).
+    unsigned long long readout = 0;
+    for (std::size_t j = 0; j < num_clbits; ++j)
+        if (bits[j] == '1') readout |= 1ULL << j;
+    return readout;
 }
 
 } // namespace backends
