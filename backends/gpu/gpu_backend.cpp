@@ -1,6 +1,7 @@
 #include "gpu_backend.hpp"
 #include "quantum/gates.hpp"
 #include "quantum/native_vqa.hpp"
+#include "quantum/sampling.hpp"
 #include "quantum/device_selector.hpp"
 #include <stdexcept>
 #include <numeric>
@@ -169,34 +170,20 @@ std::vector<Complex> GPUBackend::get_state() const {
     return host;
 }
 
+// Probabilities and sampling run as kernels on the GPU (see quantum/sampling.hpp):
+// the state never leaves the device; only probabilities (2^n doubles) or the
+// sampled outcomes are copied back.
 std::vector<double> GPUBackend::probabilities() const {
-    auto host_state = get_state(); // reuse the safe copy-back path above
-    std::vector<double> probs(host_state.size());
-    for (std::size_t i = 0; i < host_state.size(); ++i) probs[i] = host_state[i].norm();
-    return probs;
+    if (!state_dev_) throw std::runtime_error("GPUBackend::probabilities called before initialize()");
+    const Complex* state = state_dev_;
+    return native::device_probabilities(queue_, [state](sycl::handler&) { return state; }, num_qubits_);
 }
 
 std::vector<unsigned long long> GPUBackend::sample(
     const std::vector<std::size_t>& qubits, std::size_t shots) {
-    auto probs = probabilities();
-    std::discrete_distribution<std::size_t> dist(probs.begin(), probs.end());
-
-    std::vector<unsigned long long> results;
-    results.reserve(shots);
-
-    std::vector<std::size_t> which = qubits.empty()
-        ? [&] { std::vector<std::size_t> all(num_qubits_); std::iota(all.begin(), all.end(), 0); return all; }()
-        : qubits;
-
-    for (std::size_t s = 0; s < shots; ++s) {
-        std::size_t full_index = dist(rng_);
-        unsigned long long readout = 0;
-        for (std::size_t k = 0; k < which.size(); ++k) {
-            if (full_index & (std::size_t(1) << which[k])) readout |= (1ULL << k);
-        }
-        results.push_back(readout);
-    }
-    return results;
+    if (!state_dev_) throw std::runtime_error("GPUBackend::sample called before initialize()");
+    const Complex* state = state_dev_;
+    return native::sample_state(queue_, [state](sycl::handler&) { return state; }, num_qubits_, qubits, shots, rng_);
 }
 
 std::string GPUBackend::device_name() const {

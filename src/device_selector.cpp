@@ -29,6 +29,9 @@ sycl::queue DeviceSelector::make_queue(DeviceType type) {
             return sycl::queue(sycl::cpu_selector_v);   // QPU backend does not use SYCL directly, but we need a queue to satisfy the interface.
         case DeviceType::QMIO:
             return sycl::queue(sycl::cpu_selector_v);   // QPU backend does not use SYCL directly, but we need a queue to satisfy the interface.
+        case DeviceType::QuESTCPU:
+        case DeviceType::QuESTGPU:
+            return sycl::queue(sycl::cpu_selector_v);   // QuEST manages its own CPU/GPU memory; SYCL is not used, but we need a queue to satisfy the interface.
         case DeviceType::CUSTOM:
             return sycl::queue(sycl::cpu_selector_v);
     }
@@ -49,6 +52,8 @@ std::string DeviceSelector::to_string(DeviceType type) {
         case DeviceType::CUNQA: return "CUNQA";
         case DeviceType::QMIO: return "QMIO";
         case DeviceType::QPU: return "QPU";
+        case DeviceType::QuESTCPU: return "QuESTCPU";
+        case DeviceType::QuESTGPU: return "QuESTGPU";
         case DeviceType::CUSTOM: return "CUSTOM";
     }
     return "UNKNOWN";

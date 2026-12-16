@@ -1,6 +1,7 @@
 #include "cpu_backend.hpp"
 #include "quantum/gates.hpp"
 #include "quantum/native_vqa.hpp"
+#include "quantum/sampling.hpp"
 #include "quantum/device_selector.hpp"
 #include <stdexcept>
 #include <algorithm>
@@ -149,33 +150,33 @@ std::vector<Complex> CPUBackend::get_state() const {
     return state_;
 }
 
+// Probabilities and sampling (see quantum/sampling.hpp): on the host for small
+// states (up to kHostSampleMaxQubits, where kernel launches cost more than the
+// work), otherwise as SYCL kernels on this backend's CPU device. The state lives
+// in the host vector state_; kernels read it through a buffer built from a const
+// pointer, so nothing is written back.
 std::vector<double> CPUBackend::probabilities() const {
-    std::vector<double> probs(state_.size());
-    for (std::size_t i = 0; i < state_.size(); ++i) probs[i] = state_[i].norm();
-    return probs;
+    if (state_.empty()) throw std::runtime_error("CPUBackend::probabilities called before initialize()");
+    if (num_qubits_ <= native::sampling_detail::kHostSampleMaxQubits) {
+        std::vector<double> probs(state_.size());
+        for (std::size_t i = 0; i < state_.size(); ++i) probs[i] = state_[i].norm();
+        return probs;
+    }
+    sycl::buffer<Complex, 1> buf(static_cast<const Complex*>(state_.data()), sycl::range<1>(state_.size()));
+    return native::device_probabilities(
+        queue_, [&](sycl::handler& h) { return buf.get_access<sycl::access::mode::read>(h); }, num_qubits_);
 }
 
 std::vector<unsigned long long> CPUBackend::sample(
     const std::vector<std::size_t>& qubits, std::size_t shots) {
-    auto probs = probabilities();
-    std::discrete_distribution<std::size_t> dist(probs.begin(), probs.end());
-
-    std::vector<unsigned long long> results;
-    results.reserve(shots);
-
-    std::vector<std::size_t> which = qubits.empty()
-        ? [&] { std::vector<std::size_t> all(num_qubits_); std::iota(all.begin(), all.end(), 0); return all; }()
-        : qubits;
-
-    for (std::size_t s = 0; s < shots; ++s) {
-        std::size_t full_index = dist(rng_);
-        unsigned long long readout = 0;
-        for (std::size_t k = 0; k < which.size(); ++k) {
-            if (full_index & (std::size_t(1) << which[k])) readout |= (1ULL << k);
-        }
-        results.push_back(readout);
-    }
-    return results;
+    if (state_.empty()) throw std::runtime_error("CPUBackend::sample called before initialize()");
+    // Small states: the host version beats kernel launches (the state is already on the host).
+    if (num_qubits_ <= native::sampling_detail::kHostSampleMaxQubits)
+        return native::sample_state_host(state_.data(), num_qubits_, qubits, shots, rng_);
+    sycl::buffer<Complex, 1> buf(static_cast<const Complex*>(state_.data()), sycl::range<1>(state_.size()));
+    return native::sample_state(
+        queue_, [&](sycl::handler& h) { return buf.get_access<sycl::access::mode::read>(h); }, num_qubits_, qubits,
+        shots, rng_);
 }
 
 std::string CPUBackend::device_name() const {

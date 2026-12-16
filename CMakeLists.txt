@@ -11,6 +11,14 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 option(ENABLE_GPU_BACKEND "Build the SYCL GPU backend" OFF)
 option(ENABLE_CUNQA_BACKEND "Build the CUNQA backend" OFF)
 option(ENABLE_QPU_BACKEND "Build the QPU backend" OFF)
+option(ENABLE_QUEST_BACKEND "Build the QuEST backend (DeviceType::QuESTCPU / QuESTGPU)" OFF)
+# Where QuEST lives (only read when ENABLE_QUEST_BACKEND=ON). Either:
+#   - an installed QuEST prefix (cmake --install): <prefix>/lib/cmake/QuEST, <prefix>/include, or
+#   - a QuEST source tree that was built in place: <root>/quest/include + a build directory.
+# Defaults to the QUEST_ROOT environment variable. Example:
+#   cmake -B build -DENABLE_QUEST_BACKEND=ON -DQUEST_ROOT=$HOME/QuEST
+set(QUEST_ROOT "$ENV{QUEST_ROOT}" CACHE PATH "QuEST install prefix or source tree")
+set(QUEST_BUILD_DIR "" CACHE PATH "QuEST build directory for a source tree (default: <QUEST_ROOT>/build)")
 
 
 # This project targets Intel oneAPI DPC++ (icpx). Configure with:
@@ -62,6 +70,10 @@ endif()
 
 if(ENABLE_QPU_BACKEND)
     target_compile_definitions(quantum_core PRIVATE QUANTUM_ENABLE_QPU)
+endif()
+
+if(ENABLE_QUEST_BACKEND)
+    target_compile_definitions(quantum_core PRIVATE QUANTUM_ENABLE_QUEST)
 endif()
 
 # --- Algorithms library: ansatzes, Hamiltonian builders, vqe()/qaoa() ---
@@ -273,7 +285,7 @@ target_link_libraries(bell_state PRIVATE quantum_core)
 add_executable(vqe examples/vqe.cpp)
 target_link_libraries(vqe PRIVATE quantum_core)
 
-# --- Run an OpenQASM file on any backend: ./run_qasm <file.qasm> [cpu|gpu|cunqa|qmio] [shots] ---
+# --- Run an OpenQASM file on any backend: ./run_qasm <file.qasm> [cpu|gpu|cunqa|qmio|quest_cpu|quest_gpu] [shots] ---
 add_executable(run_qasm examples/run_qasm.cpp)
 target_link_libraries(run_qasm PRIVATE quantum_core)
 
@@ -309,12 +321,6 @@ if(BUILD_TESTS)
     add_executable(test_vqa tests/test_vqa.cpp)
     target_link_libraries(test_vqa PRIVATE quantum_core)
 
-    # SYCL-native kernels vs an independent host simulator. Run it on the
-    # devices you actually use:  ./test_native_vqa [cpu|gpu] [cpu|gpu]
-    add_executable(test_native_vqa tests/test_native_vqa.cpp)
-    target_include_directories(test_native_vqa PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
-    target_link_libraries(test_native_vqa PRIVATE quantum_core)
-
     # Ansatz library, Hamiltonian builders, vqe()/qaoa(). Works on any backend:
     #   ./test_algorithms [cpu|gpu]      (no argument = host reference backend)
     add_executable(test_algorithms tests/test_algorithms.cpp)
@@ -324,6 +330,11 @@ if(BUILD_TESTS)
     # OpenQASM importer: every gate lowering vs its exact unitary. Host-only.
     add_executable(test_qasm tests/test_qasm.cpp)
     target_link_libraries(test_qasm PRIVATE quantum_core)
+
+    # Device-side probabilities()/sample() vs a host reference:  ./test_sampling [cpu|gpu]
+    add_executable(test_sampling tests/test_sampling.cpp)
+    target_include_directories(test_sampling PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tests)
+    target_link_libraries(test_sampling PRIVATE quantum_core)
 
     # Circuit::draw() ASCII diagrams. Host-only.
     add_executable(test_draw tests/test_draw.cpp)
@@ -341,4 +352,78 @@ endif()
 if (ENABLE_QPU_BACKEND)
     add_executable(bell_state_qpu examples/bell_state_qpu.cpp)
     target_link_libraries(bell_state_qpu PRIVATE quantum_core)
+endif()
+
+# --- QuEST backend (DeviceType::QuESTCPU / QuESTGPU) ---
+# Delegates to the QuEST simulator. Whether QuESTGPU works depends on how QuEST
+# itself was built (-DQUEST_ENABLE_CUDA=ON or -DQUEST_ENABLE_HIP=ON); QuESTCPU always does.
+if(ENABLE_QUEST_BACKEND)
+    if(NOT QUEST_ROOT)
+        message(FATAL_ERROR "ENABLE_QUEST_BACKEND=ON needs QuEST's location: -DQUEST_ROOT=<path> "
+                            "(install prefix or built source tree), or the QUEST_ROOT environment variable.")
+    endif()
+    if(NOT QUEST_BUILD_DIR)
+        set(QUEST_BUILD_DIR "${QUEST_ROOT}/build")
+    endif()
+
+    # 1. Installed QuEST: use its exported CMake package (target QuEST::QuEST).
+    #    Only when the targets file exists: QuEST's build tree also contains a
+    #    QuESTConfig.cmake, but without the targets file it cannot be loaded.
+    foreach(_quest_cfg_dir "${QUEST_ROOT}/lib/cmake/QuEST" "${QUEST_ROOT}/lib64/cmake/QuEST")
+        if(NOT TARGET QuEST::QuEST AND EXISTS "${_quest_cfg_dir}/QuESTTargets.cmake")
+            find_package(QuEST CONFIG REQUIRED PATHS "${_quest_cfg_dir}" NO_DEFAULT_PATH)
+        endif()
+    endforeach()
+
+    # 2. Source tree built in place: headers from the source, the generated
+    #    quest/include/config.h and libQuEST from the build directory.
+    if(NOT TARGET QuEST::QuEST)
+        find_path(QUEST_SOURCE_INCLUDE_DIR quest.h
+                  PATHS "${QUEST_ROOT}/quest/include" NO_DEFAULT_PATH)
+        find_path(QUEST_CONFIG_INCLUDE_DIR quest/include/config.h
+                  PATHS "${QUEST_BUILD_DIR}" NO_DEFAULT_PATH)
+        find_library(QUEST_LIBRARY NAMES QuEST
+                     PATHS "${QUEST_BUILD_DIR}" "${QUEST_ROOT}/lib" "${QUEST_ROOT}/lib64" NO_DEFAULT_PATH)
+        if(NOT QUEST_SOURCE_INCLUDE_DIR OR NOT QUEST_CONFIG_INCLUDE_DIR OR NOT QUEST_LIBRARY)
+            message(FATAL_ERROR
+                "QuEST not found under QUEST_ROOT=${QUEST_ROOT} (build dir ${QUEST_BUILD_DIR}).\n"
+                "  quest.h:                ${QUEST_SOURCE_INCLUDE_DIR}\n"
+                "  quest/include/config.h: ${QUEST_CONFIG_INCLUDE_DIR}\n"
+                "  libQuEST:               ${QUEST_LIBRARY}\n"
+                "Point QUEST_ROOT at an installed prefix or a built QuEST source tree "
+                "(and QUEST_BUILD_DIR at its build directory if it is not <QUEST_ROOT>/build).")
+        endif()
+        add_library(QuEST::QuEST UNKNOWN IMPORTED)
+        set_target_properties(QuEST::QuEST PROPERTIES
+            IMPORTED_LOCATION "${QUEST_LIBRARY}"
+            # Same include roots QuEST uses for its own build: quest/include,
+            # the source root and the build root (for the generated config.h).
+            INTERFACE_INCLUDE_DIRECTORIES "${QUEST_SOURCE_INCLUDE_DIR};${QUEST_ROOT};${QUEST_CONFIG_INCLUDE_DIR}")
+        message(STATUS "QuEST backend: using ${QUEST_LIBRARY}")
+    else()
+        message(STATUS "QuEST backend: using installed QuEST from ${QUEST_ROOT}")
+    endif()
+
+    add_library(quantum_backend_quest
+        backends/quest/quest_backend.cpp
+    )
+    target_include_directories(quantum_backend_quest PUBLIC
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/backends/quest
+    )
+    # QuEST stays PRIVATE: its headers never appear in QSYCL's (pimpl), and a
+    # static library still forwards the library itself to the final link.
+    target_link_libraries(quantum_backend_quest PRIVATE QuEST::QuEST)
+    target_link_libraries(quantum_backend_quest PUBLIC quantum_core)
+    target_link_libraries(quantum_core PUBLIC quantum_backend_quest)
+
+    # ./bell_state_quest [cpu|gpu]
+    add_executable(bell_state_quest examples/bell_state_quest.cpp)
+    target_link_libraries(bell_state_quest PRIVATE quantum_core)
+
+    # QuEST backend vs the CPU backend on every gate type:  ./test_quest [cpu|gpu]
+    if(BUILD_TESTS)
+        add_executable(test_quest tests/test_quest.cpp)
+        target_link_libraries(test_quest PRIVATE quantum_core)
+    endif()
 endif()

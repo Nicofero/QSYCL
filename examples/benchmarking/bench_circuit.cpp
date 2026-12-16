@@ -149,10 +149,14 @@ DeviceType parse_device(const std::string& s) {
     if (s == "gpu") return DeviceType::GPU;
     if (s == "cunqa") return DeviceType::CUNQA;
     if (s == "qmio") return DeviceType::QMIO;
-    throw std::invalid_argument("unknown device '" + s + "' (use cpu, gpu, cunqa or qmio)");
+    if (s == "quest_cpu") return DeviceType::QuESTCPU;
+    if (s == "quest_gpu") return DeviceType::QuESTGPU;
+    throw std::invalid_argument("unknown device '" + s + "' (use cpu, gpu, cunqa, qmio, quest_cpu or quest_gpu)");
 }
 
-bool is_exact_simulator(DeviceType d) { return d == DeviceType::CPU || d == DeviceType::GPU; }
+bool is_exact_simulator(DeviceType d) {
+    return d == DeviceType::CPU || d == DeviceType::GPU || d == DeviceType::QuESTCPU || d == DeviceType::QuESTGPU;
+}
 
 // ------------------------------------------------------------ circuits ----
 // Only gates every backend can run (CUNQA has no generic U gate, so the QFT's

@@ -1,6 +1,6 @@
 // Imports an OpenQASM file and runs it on any backend.
 //
-//   ./run_qasm <file.qasm> [cpu|gpu|cunqa|qmio] [shots]
+//   ./run_qasm <file.qasm> [cpu|gpu|cunqa|qmio|quest_cpu|quest_gpu] [shots]
 //
 // The same imported Circuit runs unchanged on every backend: from_qasm()
 // lowers all gates to the set every backend translates.
@@ -18,13 +18,15 @@ static DeviceType parse_device(const char* s) {
     if (!std::strcmp(s, "gpu")) return DeviceType::GPU;
     if (!std::strcmp(s, "cunqa")) return DeviceType::CUNQA;
     if (!std::strcmp(s, "qmio")) return DeviceType::QMIO;
+    if (!std::strcmp(s, "quest_cpu")) return DeviceType::QuESTCPU;
+    if (!std::strcmp(s, "quest_gpu")) return DeviceType::QuESTGPU;
     throw std::invalid_argument(std::string("unknown device '") + s +
-                                "' (use cpu, gpu, cunqa or qmio)");
+                                "' (use cpu, gpu, cunqa, qmio, quest_cpu or quest_gpu)");
 }
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        std::cerr << "usage: " << argv[0] << " <file.qasm> [cpu|gpu|cunqa|qmio] [shots]\n";
+        std::cerr << "usage: " << argv[0] << " <file.qasm> [cpu|gpu|cunqa|qmio|quest_cpu|quest_gpu] [shots]\n";
         return 2;
     }
     try {

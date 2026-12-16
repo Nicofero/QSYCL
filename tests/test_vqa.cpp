@@ -1,4 +1,5 @@
-// Host-only tests for Param / bind / Observable / VQA.#include "quantum/vqa.hpp"
+// Host-only tests for Param / bind / Observable / VQA.
+#include "quantum/vqa.hpp"
 #include "quantum/gates.hpp"
 #include "quantum/backend_factory.hpp"
 #include <cassert>

@@ -14,6 +14,9 @@ enum class DeviceType {
     CUNQA,
     QMIO,
     QPU,
+    // QuEST simulator (backends/quest): one backend, two deployments.
+    QuESTCPU,   // QuEST state in host memory (OpenMP)
+    QuESTGPU,   // QuEST state in GPU memory (QuEST built with CUDA/HIP)
     CUSTOM
 };
 

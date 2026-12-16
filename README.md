@@ -21,6 +21,7 @@ Implementation      backends/cpu/     <- state-vector simulator, host
                     backends/gpu/     <- state-vector simulator, NVIDIA GPU
                     backends/cunqa/   <- delegates to the CUNQA emulator
                     backends/qpu/     <- abstract QPU interface + QMIO implementation
+                    backends/quest/   <- delegates to the QuEST simulator (CPU or GPU deployment)
 ```
 
 Only `Backend` is device-specific. `Circuit`, `QuantumRuntime`, and `DeviceSelector`
@@ -35,6 +36,13 @@ source /path/to/intel/oneapi/setvars.sh   # sets up icpx on PATH
 cmake -B build # -DENABLE_GPU_BACKEND=ON -DENABLE_CUNQA_BACKEND=ON -DENABLE_QPU_BACKEND=ON
 cmake --build build
 ./build/bell_state
+```
+
+The QuEST backend needs an existing QuEST build; point QSYCL at it with `QUEST_ROOT`
+(install prefix or built source tree, see [backends/quest/README.md](backends/quest/README.md)):
+
+```bash
+cmake -B build -DENABLE_QUEST_BACKEND=ON -DQUEST_ROOT=$HOME/QuEST
 ```
 
 If you're on a machine without Intel oneAPI, you can substitute another SYCL
@@ -99,8 +107,9 @@ Measurements are kept in classical-bit order. `reset`, classical `if`, `opaque` 
 | GPU | `DeviceType::GPU` | State-vector simulator, SYCL kernels on NVIDIA GPU, state resident in USM | [backends/gpu/README.md](backends/gpu/README.md) |
 | CUNQA | `DeviceType::CUNQA` | Delegates to a qraised CUNQA vQPU over ZeroMQ; falls back to CPU | [backends/cunqa/README.md](backends/cunqa/README.md) |
 | QMIO | `DeviceType::QMIO` | Concrete implementation for CESGA's QMIO, using an abstract QPU interface | [backends/qpu/README.md](backends/qpu/README.md) |
+| QuEST | `DeviceType::QuESTCPU`, `DeviceType::QuESTGPU` | Delegates to the QuEST simulator; one backend, the device type picks QuEST's CPU or GPU deployment | [backends/quest/README.md](backends/quest/README.md) |
 
-The CPU and GPU backends compute locally via SYCL kernels; CUNQA and QPU use SYCL only for device selection and delegate execution to an external system.
+The CPU and GPU backends compute locally via SYCL kernels; CUNQA, QPU and QuEST use SYCL only for device selection and delegate execution to an external system.
 
 ## Adding a new device backend
 

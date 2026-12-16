@@ -40,7 +40,7 @@ private:
                                        std::size_t target, const Matrix2x2& m);
     void apply_swap_gate(std::size_t qubit_a, std::size_t qubit_b);
 
-    sycl::queue queue_;
+    mutable sycl::queue queue_; // mutable: probabilities() is const but runs a kernel
     std::vector<Complex> state_;   // host mirror, kept in sync after each gate
     std::size_t num_qubits_ = 0;
     std::mt19937_64 rng_{std::random_device{}()};

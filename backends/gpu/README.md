@@ -8,8 +8,11 @@ as the CPU backend.
 
 The state vector is allocated once with `sycl::malloc_device<Complex>` in
 `initialize()` and stays resident on the GPU for the whole circuit — gates never
-round-trip to the host, only `get_state()`/`probabilities()` do (via an explicit
-`queue_.memcpy()` back to a host `std::vector`). This is the main reason a GPU backend
+round-trip to the host. `get_state()` copies the amplitudes back (an explicit
+`queue_.memcpy()` to a host `std::vector`); `probabilities()` computes `|amplitude|^2` on
+the GPU and copies back only those 2^n doubles. `sample()` never copies the state: the
+distribution of the measured qubits, its block sums and the per-shot search all run as
+kernels, and only the sampled outcomes come back (`include/quantum/sampling.hpp`). This is the main reason a GPU backend
 is worth having at all: PCIe transfer would dominate runtime if every gate synced back
 to host like the CPU reference implementation does.
 

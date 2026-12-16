@@ -13,8 +13,12 @@
 #   ./build/bench_circuit  single-circuit latency and qubit limits, no batching.
 #
 # Usage:
-#   sbatch scripts/benchmarking.sh [cpu|gpu|cunqa|qmio|circuit|all]
+#   sbatch scripts/benchmarking.sh [cpu|gpu|cunqa|qmio|quest_cpu|quest_gpu|circuit|all]
 #     cpu / gpu / cunqa / qmio : VQE benchmark on that backend
+#     quest_cpu / quest_gpu    : VQE benchmark on the QuEST simulator (host and sequential
+#                                methods; QuEST has no native loop). Needs a build with
+#                                -DENABLE_QUEST_BACKEND=ON; quest_gpu needs QuEST built with CUDA.
+#                                Circuit benchmark on QuEST: CIRCUIT_DEVICES=quest_cpu,...
 #     circuit                  : circuit benchmark (no VQE) on $CIRCUIT_DEVICES:
 #                                latency of one circuit + throughput of B circuits
 #                                (CUNQA throughput swept over $CIRCUIT_VQPUS)
@@ -129,7 +133,7 @@ CIRCUIT_MAX_MEM_GB="${CIRCUIT_MAX_MEM_GB:-}"
 mem_guard_gb() {
     local dev="$1"
     if [[ -n "$CIRCUIT_MAX_MEM_GB" ]]; then echo "$CIRCUIT_MAX_MEM_GB"; return; fi
-    if [[ "$dev" == "gpu" ]]; then
+    if [[ "$dev" == "gpu" || "$dev" == "quest_gpu" ]]; then
         local mib
         mib=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | head -1 | tr -d ' ')
         if [[ "$mib" =~ ^[0-9]+$ ]]; then echo $(( mib * 8 / 10 / 1024 )); else echo 0; fi
@@ -207,6 +211,17 @@ run_cpu() {
         --methods native,host,sequential \
         --min-qubits "$MIN_Q" --max-qubits "$MAX_Q" --step "$STEP_Q" \
         --csv "$OUT_DIR/cpu.csv" 2>&1 | tee "$OUT_DIR/cpu.log"
+}
+
+# QuEST (delegating backend). "native" is left out: QuEST has no on-device
+# optimizer loop, so it would only repeat "host".
+run_quest() {
+    local dev="$1"
+    section "QuEST simulator ($dev)"
+    "$BIN" "${COMMON[@]}" --devices "$dev" --optimizers cpu \
+        --methods host,sequential \
+        --min-qubits "$MIN_Q" --max-qubits "$MAX_Q" --step "$STEP_Q" \
+        --csv "$OUT_DIR/$dev.csv" 2>&1 | tee "$OUT_DIR/$dev.log"
 }
 
 run_gpu() {
@@ -431,12 +446,13 @@ run_circuit() {
 case "$MODE" in
     cpu)     run_cpu ;;
     gpu)     run_gpu ;;
+    quest_cpu|quest_gpu) run_quest "$MODE" ;;
     cunqa)   run_cunqa ;;
     qmio)    run_qmio ;;
     circuit) run_circuit ;;
     all)     if [[ "$LOCAL" == "1" ]]; then run_cpu; run_gpu; run_circuit
              else run_cpu; run_cunqa; run_circuit; fi ;;
-    *)       echo "usage: sbatch scripts/benchmarking.sh [cpu|gpu|cunqa|qmio|circuit|all]   (locally: scripts/benchmarking.sh ...)" >&2; exit 1 ;;
+    *)       echo "usage: sbatch scripts/benchmarking.sh [cpu|gpu|cunqa|qmio|quest_cpu|quest_gpu|circuit|all]   (locally: scripts/benchmarking.sh ...)" >&2; exit 1 ;;
 esac
 
 section "Benchmarking done -- results in $OUT_DIR"
